@@ -1,14 +1,24 @@
 #!/bin/sh
-# Android Auto on the original NBT: start the service from the PERSISTENT package (installed by car-aa-autostart-install.sh).
-# Started by the "Android Auto" HMI plugin (libNbtAndroidAuto.so) ~15 s after the HMI loaded it, and again when the page
-# is opened while the service is not running. Also usable by hand: sh /var/opt/hmi/data/rw/NbtAndroidAutoRT/boot.sh
+# Android Auto and CarPlay on the original NBT: start the service from the persistent package.
+# Started by the HMI plugin (libNbtAndroidAutoMain.so) as soon as the HMI created it, and again when the page is opened
+# while the service is not running. The plugin runs the boot.sh of the slot it was loaded from (user 2026-12-06:
+# NbtAndroidAutoRT/slot-a or slot-b, each a complete version; the loader libNbtAndroidAuto.so picks one, see
+# src/idrive/aa_loader.c): the programs come from this script's own folder ($S), the settings from the package folder
+# ($P), shared by both slots. By hand: sh /var/opt/hmi/data/rw/NbtAndroidAutoRT/slot-a/boot.sh
 # Hardware video path (VideoApp, car-proven 2026-11-07), iDrive controller (nbt_knob), RAM only at runtime.
-# Disable the automatic start: touch /var/opt/hmi/data/rw/NbtAndroidAutoRT/disabled
+# Disable everything: touch /var/opt/hmi/data/rw/NbtAndroidAutoRT/disabled (the loader then loads no plugin either)
 P=/var/opt/hmi/data/rw/NbtAndroidAutoRT
+case $0 in */*) S=${0%/*} ;; *) S=. ;; esac
 R=/fs/ram3/nbt-aa-native
 LOG=/fs/ram3/nbt-aa-boot.log
 exec >> $LOG 2>&1
-echo "=== boot.sh `date`"
+echo "=== boot.sh `date` (programs from $S)"
+# the version in use first (user 2026-12-07: every log says what is being debugged); native_service puts it at the top
+# of each program's log too (NBT_AA_VERSION, NBT_AA_SLOT below)
+V=`sed 1q $S/version 2>/dev/null`
+echo "version ${V:-unknown} (${S##*/})"
+# first (2026-12-06): disabled starts nothing, not even the shim's link for natp below
+if test -e $P/disabled; then echo 'disabled'; exit 0; fi
 # CarPlay calls in the car's call audio (docs/CARPLAY.md): at every boot the shim is linked as natp's liba2i_client.so
 # (process manager link, memory only) before the starter launches natp, which waits for the HMI. Guard: a2i-shim.trying
 # is written before the link and removed once natp has run 60 s with the shim; still there at a boot (that boot did not
@@ -35,9 +45,9 @@ elif pidin -p natp arg 2>/dev/null | grep -q natp; then
 elif test -e $P/a2i-shim.trying; then
   rm -f $P/a2i-shim.trying
   echo "a2i-shim: the last boot with it did not get natp through 60 s: not linked this time"
-elif test -f $P/libnbt_a2i_shim.so; then
+elif test -f $S/libnbt_a2i_shim.so; then
   touch $P/a2i-shim.trying
-  if ln -sP $P/libnbt_a2i_shim.so /opt/speech/lib/liba2i_client.so; then
+  if ln -sP $S/libnbt_a2i_shim.so /opt/speech/lib/liba2i_client.so; then
     echo "a2i-shim: linked before natp"
     (sleep 60
      if pidin -p natp mem 2>/dev/null | grep -q nbt-a2i-real; then
@@ -50,17 +60,16 @@ elif test -f $P/libnbt_a2i_shim.so; then
     rm -f $P/a2i-shim.trying
   fi
 fi
-if test -e $P/disabled; then echo 'disabled'; exit 0; fi
 if test -e $R/service.lock; then echo 'service already running (lock)'; exit 0; fi
 mkdir -p $R
 chmod 700 $R
 for f in native_service oneplus_native nbt_knob nbt_hwvideo decode_runner accessory_window fifo_http; do
-  cp $P/$f $R/$f && chmod 700 $R/$f
+  cp $S/$f $R/$f && chmod 700 $R/$f
 done
 # io-nme's global options as they are at boot, saved by decode_runner on its first start (2026-11-12, see
 # nbt_decode_runner.c): a new boot takes a new copy
 rm -f $R/nme-options.saved $R/nme-options.saved.tmp
-cp $P/cert.pem $P/key.pem $P/ca.pem $R/ && chmod 600 $R/*.pem
+cp $S/cert.pem $S/key.pem $S/ca.pem $R/ && chmod 600 $R/*.pem
 cp /opt/mm/bin/NmeCmdLine /opt/mm/lib/cinemo/cinemo_classes.xml /opt/mm/lib/cinemo/cinemo_links.xml $R/
 chmod 700 $R/NmeCmdLine
 touch $R/hw.mode
@@ -83,8 +92,8 @@ if test -e $P/gate-on; then touch $R/gate.mode; echo 'gate on'; fi
 rm -f $R/decoder.mode $R/decoder.60fps $R/decoder.bgvideo $R/decoder.args $R/decoder.stale $R/decoder.delay $R/decoder.720
 test -e $R/decoder.pid || rm -f $R/nbt_decoder
 rm -f $R/decoder.hw $R/decoder.hwfail
-if test -f $P/nbt_decoder -a ! -e $P/decoder.off; then
-  test -e $R/decoder.pid || { cp $P/nbt_decoder $R/nbt_decoder && chmod 700 $R/nbt_decoder; }
+if test -f $S/nbt_decoder -a ! -e $P/decoder.off; then
+  test -e $R/decoder.pid || { cp $S/nbt_decoder $R/nbt_decoder && chmod 700 $R/nbt_decoder; }
   test -x $R/nbt_decoder && touch $R/decoder.mode
   test -e $P/decoder.30fps || touch $R/decoder.60fps
   test -e $P/decoder.bgvideo && touch $R/decoder.bgvideo   # keep decoding while the page is not on screen (as before 2026-11-25)
@@ -98,8 +107,8 @@ fi
 # CarPlay mode (2026-11-23, docs/CARPLAY.md): with nbt_carplay installed, an iPhone gets CarPlay through the same
 # decoder and window (decoder mode only). touch $P/carplay.off = Apple devices left alone, as before.
 rm -f $R/nbt_carplay
-if test -f $P/nbt_carplay -a ! -e $P/carplay.off -a -e $R/decoder.mode; then
-  cp $P/nbt_carplay $R/nbt_carplay && chmod 700 $R/nbt_carplay && echo "CarPlay: nbt_carplay"
+if test -f $S/nbt_carplay -a ! -e $P/carplay.off -a -e $R/decoder.mode; then
+  cp $S/nbt_carplay $R/nbt_carplay && chmod 700 $R/nbt_carplay && echo "CarPlay: nbt_carplay"
 fi
 DPI=140
 if test -f $P/vid.dpi; then DPI=`sed 1q $P/vid.dpi`; fi
@@ -121,28 +130,48 @@ if test $MODE != classic; then
   if test -f $P/mode.dpi; then DPI=`sed 1q $P/mode.dpi`; fi
 fi
 echo "picture mode $MODE, dpi $DPI"
-cd $R
-NBT_VID_DPI=$DPI NBT_VID_INSETS=0,180,0,0 LD_LIBRARY_PATH=/opt/mm/lib:/opt/mm/lib/cinemo:/lib:/usr/lib ./native_service </dev/null >$R/native.log 2>&1 &
-echo "native_service started pid=$!"
-
-# Android Auto turn-by-turn in the instrument cluster (arrow, distance, street, road shield, lanes; nbt_cluster draws only
-# while the phone guides and yields to the iDrive navigation). Disable: touch $P/cluster-off
-if test -f $P/nbt_cluster -a ! -e $P/cluster-off; then
-  # stop a running copy first: a running binary cannot be overwritten (car 2026-11-10: "cp: Resource busy")
-  slay nbt_cluster 2>/dev/null
-  sleep 1
-  cp $P/nbt_cluster $R/nbt_cluster && chmod 700 $R/nbt_cluster
-  (cd $R; LD_LIBRARY_PATH=/opt/sys/lib:/lib:/usr/lib ./nbt_cluster </dev/null > /fs/ram3/nbt-cluster.log 2>&1 &)
-  echo 'cluster guidance started'
-fi
-
+# Android Auto's DPI as native_service starts with it: Advanced > Android Auto DPI (user 2026-12-08) shows it while the
+# package has no interface-dpi; native_service takes that file before every session (nbt_native_service.c)
+echo $DPI > /fs/ram3/nbt-aa-dpi-boot
 # Diagnostic logs on PERSISTENT storage (car 2026-11-07: after an Android Auto drop-out SSH only worked again after a
-# restart, and the RAM logs were gone). Written only when the public state changes (connecting, running, draining, ...),
-# so the flash sees a few small writes per session. The previous boot's set is kept as logs.prev.
+# restart, and the RAM logs were gone). This start's set in logs, the one before kept as logs.prev; turned over here,
+# before native_service starts, so that persistent logging (below) writes into this start's folder.
 L=$P/logs
 rm -r $L.prev 2>/dev/null
 if test -d $L; then mv $L $L.prev; fi
 mkdir -p $L
+# Persistent logging (Advanced > Logging, user 2026-12-07; session-logs in the package, off by default): the session
+# programs' logs (nbt_carplay, nbt_decoder, oneplus_native, ...) and native.log are written straight into $L instead
+# of RAM, line by line, so they reach a crash or a sudden restart (car 2026-12-07: a graphics driver crash restarted
+# the head unit and the session's logs were gone with the RAM). native_service writes them there (NBT_AA_LOG_DIR) and
+# keeps logs + logs.prev under 20 MB. Decided per service start: /fs/ram3/nbt-aa-logging tells the Logging page.
+# Off: only the copies below, taken when the service's state changes.
+NL=$R/native.log
+unset NBT_AA_LOG_DIR
+if test -e $P/session-logs; then
+  export NBT_AA_LOG_DIR=$L
+  NL=$L/native.log
+  echo on > /fs/ram3/nbt-aa-logging
+  echo "persistent logging: on ($L)"
+else
+  rm -f /fs/ram3/nbt-aa-logging
+fi
+export NBT_AA_VERSION="${V:-unknown}" NBT_AA_SLOT="${S##*/}"
+cd $R
+NBT_VID_DPI=$DPI NBT_VID_INSETS=0,180,0,0 LD_LIBRARY_PATH=/opt/mm/lib:/opt/mm/lib/cinemo:/lib:/usr/lib ./native_service </dev/null >$NL 2>&1 &
+echo "native_service started pid=$!"
+
+# Android Auto turn-by-turn in the instrument cluster (arrow, distance, street, road shield, lanes; nbt_cluster draws only
+# while the phone guides and yields to the iDrive navigation). Disable: touch $P/cluster-off
+if test -f $S/nbt_cluster -a ! -e $P/cluster-off; then
+  # stop a running copy first: a running binary cannot be overwritten (car 2026-11-10: "cp: Resource busy")
+  slay nbt_cluster 2>/dev/null
+  sleep 1
+  cp $S/nbt_cluster $R/nbt_cluster && chmod 700 $R/nbt_cluster
+  (cd $R; LD_LIBRARY_PATH=/opt/sys/lib:/lib:/usr/lib ./nbt_cluster </dev/null > /fs/ram3/nbt-cluster.log 2>&1 &)
+  echo 'cluster guidance started'
+fi
+
 # optional passive MOST trace of the cluster graphics terminal (FBlock 0x82) right after the start, when the NBT creates
 # its drawing instances (touch $P/trace-most; writes $L/most-boot-82.txt, 4 minutes, observe only)
 if test -e $P/trace-most -a -x $R/nbt_knob; then
@@ -150,14 +179,17 @@ if test -e $P/trace-most -a -x $R/nbt_knob; then
   echo 'most boot trace started'
 fi
 # iDrive graphics hang recorder (2026-11-26): snapshots every 20 s from the first NVRM wait on, see gpu-watch.sh
-if test ! -e $P/gpu-watch.off -a -f $P/gpu-watch.sh; then
-  sh $P/gpu-watch.sh </dev/null >/dev/null 2>&1 &
+if test ! -e $P/gpu-watch.off -a -f $S/gpu-watch.sh; then
+  sh $S/gpu-watch.sh </dev/null >/dev/null 2>&1 &
 fi
 # optional read-only observer for the cluster investigation (touch $P/trace-cluster; writes $L/cluster-trace.txt)
 if test -e $P/trace-cluster -a -f $P/cluster-trace.sh; then
   sh $P/cluster-trace.sh 3600 </dev/null >/dev/null 2>&1 &
   echo "cluster trace started pid=$!"
 fi
+# Copies into $L whenever the public state changes (connecting, running, draining, ...), so the flash sees a few small
+# writes per session. The newest log of each session program as <kind>-last.log (carplay and nbt_decoder since
+# 2026-12-07: CarPlay's logs were never copied); not with persistent logging, which has them in $L already.
 (
   last=''
   while test -e $R/service.lock -o -z "$last"; do
@@ -165,11 +197,14 @@ fi
     if test "$s" != "$last"; then
       last="$s"
       echo "`date +%T` $s" >> $L/states.txt
-      cp /fs/ram3/nbt-aa-plugin.log /fs/ram3/nbt-aa-boot.log $R/native.log $L/ 2>/dev/null
-      for k in capture decoder hwvideo; do
-        f=`ls -t $R/$k-*.log 2>/dev/null | sed 1q`
-        if test -n "$f"; then cp $f $L/$k-last.log; fi
-      done
+      cp /fs/ram3/nbt-aa-plugin.log /fs/ram3/nbt-aa-boot.log $L/ 2>/dev/null
+      if test -z "$NBT_AA_LOG_DIR"; then
+        cp $R/native.log $L/ 2>/dev/null
+        for k in capture decoder hwvideo carplay nbt_decoder; do
+          f=`ls -t $R/$k-*.log 2>/dev/null | sed 1q`
+          if test -n "$f"; then cp $f $L/$k-last.log; fi
+        done
+      fi
       tail -200 $R/knob.log > $L/knob-tail.log 2>/dev/null
       tail -100 /fs/ram3/nbt-cluster.log > $L/cluster-tail.log 2>/dev/null
       sloginfo 2>/dev/null | grep -e DisplayManagerScreen -e nvideocapture -e 'WindowVisible' -e 'zorder' -e 'NVRM' -e watchdog -e nme -e Nme -e NME -e udio | tail -60 > $L/slog-tail.txt
